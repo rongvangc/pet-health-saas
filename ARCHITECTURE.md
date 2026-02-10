@@ -1,163 +1,117 @@
-# Pet Healthcare SaaS - Architecture
+# Pet Healthcare SaaS - Kiến Trúc Hệ Thống
 
-## 1. System Overview
+## 1. Tổng Quan
 
-Multi-tenant SaaS platform quan ly suc khoe thu cung voi 2 platforms:
+Nền tảng SaaS multi-tenant quản lý sức khỏe thú cưng, gồm 2 thành phần chính:
 
 - **Backend API** (`health-system-saas`) -- Event-driven backend, platform-agnostic
-- **Mobile App** (`pet-healthcare-app`) -- React Native app, Vietnamese-first UI
+- **Mobile App** (`pet-healthcare-app`) -- React Native app, giao diện tiếng Việt
 
-Tat ca roles deu co the dang nhap ca web lan mobile. Backend chi check role + permissions, khong phan biet platform.
+Backend không phân biệt platform (web/mobile) -- chỉ kiểm tra role + permissions.
 
-## 2. Architecture Diagram
+## 2. Sơ Đồ Kiến Trúc
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        CLIENT LAYER                             │
-│                                                                 │
-│   ┌──────────────────┐          ┌──────────────────┐            │
-│   │   Mobile App     │          │   Web Portal     │            │
-│   │  (Expo + RN)     │          │  (React/Next)    │            │
-│   │  @clerk/expo     │          │  @clerk/react    │            │
-│   └────────┬─────────┘          └────────┬─────────┘            │
-└────────────┼─────────────────────────────┼──────────────────────┘
-             │                             │
-             │      ┌──────────────┐       │
-             └─────►│    Clerk     │◄──────┘
-                    │  Auth Server │
-                    │  (JWT + OAuth)│
-                    └──────┬───────┘
-                           │ JWT Token
-                           ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                      BACKEND LAYER (Motia)                       │
-│                                                                  │
-│  ┌─────────────┐  ┌──────────────┐  ┌────────────────────┐      │
-│  │ Auth        │  │ API Steps    │  │ Event Steps        │      │
-│  │ Middleware   │  │ (HTTP)       │  │ (Background)       │      │
-│  │ ┌─────────┐ │  │              │  │                    │      │
-│  │ │Verify   │ │  │ /auth/*      │  │ Webhooks (Clerk)   │      │
-│  │ │JWT +    │ │  │ /appointments│  │ Notifications      │      │
-│  │ │Cache    │ │  │ /pets        │  │ Order Processing   │      │
-│  │ └─────────┘ │  │ /clinics     │  │                    │      │
-│  └─────────────┘  └──────────────┘  └────────────────────┘      │
-│                          │                                       │
-│                    ┌─────▼──────┐                                │
-│                    │  Prisma    │                                │
-│                    │  ORM       │                                │
-│                    └─────┬──────┘                                │
-└──────────────────────────┼───────────────────────────────────────┘
-                           │
-                    ┌──────▼──────┐
-                    │ PostgreSQL  │
-                    │  Database   │
-                    └─────────────┘
+  Mobile App (Expo/RN)          Web Portal (React/Next)
+        │                              │
+        └──────────┐    ┌─────────────┘
+                   ▼    ▼
+              ┌──────────────┐
+              │  Clerk Auth  │  ← JWT + OAuth (Google/Facebook)
+              └──────┬───────┘
+                     │ Bearer Token
+                     ▼
+  ┌──────────────────────────────────────────────┐
+  │           MOTIA BACKEND (Event-driven)       │
+  │                                              │
+  │  Auth Middleware ──► API Steps (HTTP)         │
+  │  (JWT verify +      ├─ /auth/*               │
+  │   cache 5min)       ├─ /appointments         │
+  │                     ├─ /pets, /clinics        │
+  │                     └─ /api/webhooks/clerk    │
+  │                                              │
+  │  Event Steps ────── Webhook sync, Notif,     │
+  │  (Background)       Order processing         │
+  │                                              │
+  │  Cron Steps ─────── Scheduled tasks          │
+  │                                              │
+  │           Prisma ORM                         │
+  └──────────────┬───────────────────────────────┘
+                 │
+          ┌──────▼──────┐
+          │ PostgreSQL  │
+          └─────────────┘
 ```
 
 ## 3. Tech Stack
 
-| Layer | Technology | Details |
-|-------|-----------|---------|
-| **Mobile App** | Expo 54 + React Native 0.81 | File-based routing (Expo Router v6) |
-| **Styling** | NativeWind (Tailwind CSS) | Warm theme, orange accent (#FF6B35) |
-| **State** | Zustand + React Query | Client state + server cache |
-| **Auth Provider** | Clerk | JWT tokens, OAuth (Google/Facebook) |
-| **Backend** | Motia v0.17.14-beta | Event-driven workflow framework |
-| **Runtime** | Node.js (ESM) | TypeScript |
-| **Database** | PostgreSQL + Prisma | Multi-tenant schema |
-| **Webhook** | Svix (via Clerk) | User/org event sync |
+| Tầng | Công nghệ | Chi tiết |
+|------|-----------|----------|
+| Mobile | Expo 54 + RN 0.81 | File-based routing (Expo Router v6) |
+| Styling | NativeWind | Warm theme, accent #FF6B35 |
+| State | Zustand + React Query | Client state + server cache |
+| Auth | Clerk | JWT, OAuth, Svix webhooks |
+| Backend | Motia v0.17.14-beta | Event-driven workflow framework |
+| Runtime | Node.js (ESM) | TypeScript end-to-end |
+| Database | PostgreSQL + Prisma | Multi-tenant schema |
 
-## 4. Role & Permission System
+## 4. Auth & RBAC
 
-### 4.1 Role Hierarchy (cao den thap)
+### Luồng xác thực
 
-1. **SYSTEM_ADMIN** -- Quan ly toan bo platform, truy cap tat ca clinics
-2. **CLINIC_OWNER** -- Quan ly clinic cua minh, staff, settings, analytics
-3. **VET** -- Bac si thu y: kham benh, chan doan, ke don
-4. **RECEPTIONIST** -- Le tan: appointments, billing, check-in
-5. **PET_OWNER** -- Chu pet: dat lich, xem ho so, thanh toan
+1. Client đăng nhập qua **Clerk SDK** (`@clerk/clerk-expo` / `@clerk/clerk-react`)
+2. Clerk trả về **JWT token** chứa user info + metadata
+3. Client gửi request với header `Authorization: Bearer <token>`
+4. Auth Middleware: kiểm tra cache (TTL 5 phút) → nếu miss, verify với Clerk API → parse role từ `publicMetadata` → map permissions → attach user vào request
+5. **Clerk Webhooks** (Svix) tự động đồng bộ `user.*` và `organization.*` events vào PostgreSQL
 
-### 4.2 Permission Matrix
+### Phân quyền theo Role (cao → thấp)
 
-| Permission | SYS_ADMIN | CLINIC_OWNER | VET | RECEPTIONIST | PET_OWNER |
-|-----------|:---------:|:------------:|:---:|:------------:|:---------:|
-| MANAGE_SYSTEM | x | | | | |
-| VIEW_ALL_CLINICS | x | | | | |
-| CREATE/DELETE_CLINIC | x | | | | |
-| MANAGE_CLINIC | x | x | | | |
-| MANAGE_STAFF | x | x | | | |
-| VIEW_CLINIC_ANALYTICS | x | x | | | |
-| PRESCRIBE_MEDICATION | | | x | | |
-| DIAGNOSE | | | x | | |
-| WRITE_MEDICAL_RECORDS | | | x | | |
-| MANAGE_APPOINTMENTS | | | x | x | |
-| BOOK_APPOINTMENT | | | | x | x |
-| VIEW_APPOINTMENTS | | | x | x | x |
-| MANAGE_ALL_PETS | | | x | x | |
-| MANAGE_OWN_PETS | | | | | x |
-| MANAGE_BILLING | | x | | x | |
-| VIEW_OWN_BILLING | | | | | x |
+| Role | Mô tả | Quyền chính |
+|------|--------|-------------|
+| **SYSTEM_ADMIN** | Quản trị toàn hệ thống | Truy cập mọi clinic, quản lý platform |
+| **CLINIC_OWNER** | Chủ phòng khám | Quản lý staff, settings, analytics, billing |
+| **VET** | Bác sĩ thú y | Khám bệnh, chẩn đoán, kê đơn, medical records |
+| **RECEPTIONIST** | Lễ tân | Quản lý lịch hẹn, check-in, billing |
+| **PET_OWNER** | Chủ thú cưng | Đặt lịch, xem hồ sơ, thanh toán |
 
-## 5. Authentication Flow
+Hệ thống sử dụng **permission-based access control** -- mỗi role được map với tập permissions cụ thể, không dùng `userType`.
 
-1. Client dang nhap qua **Clerk SDK** (mobile: `@clerk/clerk-expo`, web: `@clerk/clerk-react`)
-2. Clerk tra ve **JWT token** chua user info + metadata
-3. Client gui request voi header `Authorization: Bearer <token>`
-4. Backend **Auth Middleware** xu ly:
-   - Check in-memory cache (TTL: 5 phut) -- neu hit, tra ve user ngay
-   - Neu miss, verify token voi Clerk API
-   - Parse role tu `publicMetadata`, map permissions tu role
-   - Check banned status
-   - Cache token, attach user object vao request
-5. Request duoc xu ly boi API step tuong ung
-
-**Clerk Webhooks** dong bo user events (`user.created`, `user.updated`, `user.deleted`, `organization.*`) vao PostgreSQL qua Svix signature verification.
-
-## 6. Multi-Tenancy Model
+## 5. Multi-Tenancy
 
 ```
 Platform (SYSTEM_ADMIN)
-  └── Clinic A (CLINIC_OWNER)
-      ├── VET 1, VET 2
-      ├── RECEPTIONIST 1
-      └── Patients (PET_OWNERs)
+  ├── Clinic A (CLINIC_OWNER)
+  │   ├── VET 1, VET 2, RECEPTIONIST 1
+  │   └── Patients (PET_OWNERs)
   └── Clinic B (CLINIC_OWNER)
       └── ...
 ```
 
-**Clinic Isolation Rules:**
-- Moi clinic co du lieu rieng biet (isolated data)
-- Staff chi truy cap clinic cua minh (theo `clinicId`/`clinicIds`)
-- SYSTEM_ADMIN truy cap tat ca clinics
-- PET_OWNER chi thay clinic ho dang ky
-- Clerk Organizations map 1:1 voi Clinics
+**Nguyên tắc cách ly dữ liệu:**
+- Mỗi clinic có dữ liệu riêng biệt, truy vấn luôn filter theo `clinicId`
+- Staff chỉ truy cập clinic mình thuộc về
+- SYSTEM_ADMIN truy cập toàn bộ, PET_OWNER chỉ thấy clinic đã đăng ký
+- **Clerk Organizations** map 1:1 với Clinics
 
-## 7. API Structure
+## 6. Nhóm API
 
-**Base URL:** `localhost:3001` (dev) | `api.yourdomain.com` (prod)
+| Nhóm | Mô tả | Truy cập |
+|------|--------|----------|
+| **Auth** | Đăng ký, profile, phân quyền | Public / Authenticated |
+| **Appointments** | Quản lý lịch hẹn | Filtered theo role |
+| **Pets** | Quản lý thú cưng | Filtered theo role |
+| **Clinics** | Thông tin phòng khám | Authenticated |
+| **Webhooks** | Clerk event sync | Clerk (Svix signed) |
 
-| Category | Method | Endpoint | Access |
-|----------|--------|----------|--------|
-| **Auth** | POST | `/auth/signup` | Public |
-| | GET | `/auth/me` | All authenticated |
-| | POST | `/auth/check-permissions` | All authenticated |
-| | PATCH | `/auth/users/:userId` | CLINIC_OWNER, SYS_ADMIN |
-| **Appointments** | GET | `/appointments` | All authenticated (filtered by role) |
-| | POST | `/appointments` | PET_OWNER, RECEPTIONIST |
-| **Pets** | GET | `/pets` | All authenticated (filtered by role) |
-| **Clinics** | GET | `/clinics` | All authenticated |
-| **Webhooks** | POST | `/api/webhooks/clerk` | Clerk (Svix signed) |
+**Response codes:** 200, 201, 400, 401, 403, 404, 500
 
-**Response Codes:** 200 OK, 201 Created, 400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found, 500 Server Error
+## 7. Nguyên Tắc Thiết Kế
 
-## 8. Key Design Principles
-
-- **Platform-agnostic API** -- Backend khong phan biet web vs mobile, cung endpoints cho ca hai
-- **RBAC + Permission-based** -- Access control chi dua tren role va permissions, khong co `userType` field
-- **UI renders by role** -- Frontend chiu trach nhiem hien thi features theo role cua user
-- **Event-driven architecture** -- Motia framework voi API Steps (HTTP), Event Steps (background), Cron Steps (scheduled)
-- **Clinic isolation** -- Multi-tenant data separation theo clinicId
-- **Token caching** -- In-memory cache JWT 5 phut, giam Clerk API calls tu ~200ms xuong ~1ms
-- **Webhook sync** -- Clerk events tu dong dong bo vao database
-- **Type-safe** -- TypeScript end-to-end, Zod schema validation, Prisma type-safe queries
-- **Infrastructure-level concerns** -- Rate limiting, CORS xu ly o infrastructure (Nginx/CloudFlare), khong trong code
+- **Platform-agnostic API** -- Cùng endpoints cho web và mobile
+- **Event-driven** -- 3 loại steps: API (HTTP), Event (background), Cron (scheduled)
+- **RBAC thuần permission** -- UI render theo role, backend check permission
+- **Clinic isolation** -- Multi-tenant tách biệt theo `clinicId`
+- **Token caching** -- Cache JWT 5 phút, giảm latency từ ~200ms xuống ~1ms
+- **Type-safe** -- TypeScript + Zod validation + Prisma type-safe queries
+- **Infra-level concerns** -- Rate limiting, CORS xử lý ở tầng Nginx/CloudFlare

@@ -1,0 +1,603 @@
+// Pet Healthcare SaaS - Database Schema
+// Multi-tenant B2B architecture with subscription management
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ========================================
+// SUBSCRIPTION & BILLING
+// ========================================
+
+enum SubscriptionPlan {
+  FREE
+  BUSINESS
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  TRIALING
+}
+
+model Subscription {
+  id               String             @id @default(cuid())
+  userId           String             @unique // Owner of subscription
+  clerkUserId      String             @unique
+  
+  // Plan details
+  plan             SubscriptionPlan   @default(FREE)
+  status           SubscriptionStatus @default(ACTIVE)
+  
+  // Limits
+  maxOrganizations Int                @default(1) // FREE: 1, BUSINESS: 5, ENTERPRISE: 15
+  currentOrgCount  Int                @default(0)
+  
+  // Billing
+  stripeCustomerId       String?  @unique
+  stripeSubscriptionId   String?  @unique
+  stripePriceId          String?
+  
+  // Dates
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  trialEndsAt        DateTime?
+  canceledAt         DateTime?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizations    Organization[]
+  invoices         BillingInvoice[]
+
+  @@index([userId])
+  @@index([clerkUserId])
+  @@index([plan])
+  @@index([status])
+}
+
+model BillingInvoice {
+  id               String   @id @default(cuid())
+  subscriptionId   String
+  
+  stripeInvoiceId  String   @unique
+  amountPaid       Int      // In cents
+  currency         String   @default("USD")
+  status           String   // paid, open, void
+  hostedInvoiceUrl String?
+  invoicePdf       String?
+  
+  paidAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([subscriptionId])
+  @@index([status])
+}
+
+// ========================================
+// ORGANIZATIONS (Clerk Organizations)
+// ========================================
+
+model Organization {
+  id             String   @id @default(cuid())
+  clerkOrgId     String   @unique // Clerk organization ID
+  subscriptionId String   // Owner's subscription
+  
+  name           String
+  slug           String   @unique
+  
+  // Owner
+  ownerId        String
+  ownerClerkId   String
+  
+  // Settings
+  timezone       String   @default("Asia/Ho_Chi_Minh")
+  currency       String   @default("VND")
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  subscription Subscription @relation(fields: [subscriptionId], references: [id])
+  clinics      Clinic[]
+  
+  @@index([clerkOrgId])
+  @@index([subscriptionId])
+  @@index([ownerId])
+}
+
+// ========================================
+// AUTH & USERS (synced from Clerk)
+// ========================================
+
+model User {
+  id             String   @id @default(cuid())
+  clerkId        String   @unique // Clerk user ID
+  email          String   @unique
+  firstName      String?
+  lastName       String?
+  role           String   @default("PET_OWNER") // SYSTEM_ADMIN, CLINIC_OWNER, VET, RECEPTIONIST, PET_OWNER
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  subscription            Subscription?
+  petOwner                PetOwner?
+  medicalRecordsAsVet     MedicalRecord[]       @relation("VetRecords")
+  prescriptionsAsVet      Prescription[]        @relation("VetPrescriptions")
+  labResultsUploaded      LabResult[]           @relation("LabUploader")
+  medicalFilesUploaded    MedicalFile[]         @relation("FileUploader")
+  vaccinationsAdministered Vaccination[]        @relation("VaccinationAdministrator")
+  notifications           Notification[]
+  notificationPreferences NotificationPreference?
+  activityLogs            ActivityLog[]
+  appointmentsAsVet       Appointment[]         @relation("VetAppointments")
+
+  @@index([clerkId])
+  @@index([email])
+}
+
+// ========================================
+// CLINICS & SERVICES
+// ========================================
+
+model Clinic {
+  id               String   @id @default(cuid())
+  organizationId   String   // Belongs to organization
+  name             String
+  address          String?
+  city             String?
+  state            String?
+  zipCode          String?
+  country          String   @default("VN")
+  phone            String?
+  email            String?
+  website          String?
+  logoUrl          String?
+  
+  // Settings
+  timezone         String   @default("Asia/Ho_Chi_Minh")
+  currency         String   @default("VND")
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  services         Service[]
+  petOwners        PetOwner[]
+  pets             Pet[]
+  appointments     Appointment[]
+  medicalRecords   MedicalRecord[]
+  vaccinations     Vaccination[]
+  invoices         Invoice[]
+  payments         Payment[]
+  notifications    Notification[]
+  settings         ClinicSetting[]
+
+  @@index([organizationId])
+}
+
+model Service {
+  id               String   @id @default(cuid())
+  clinicId         String
+  name             String
+  description      String?
+  category         String // consultation, surgery, vaccination, grooming, emergency
+  durationMinutes  Int      @default(30)
+  price            Decimal  @db.Decimal(10, 2)
+  active           Boolean  @default(true)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([clinicId])
+  @@index([category])
+  @@index([active])
+}
+
+// ========================================
+// PET OWNERS & PETS
+// ========================================
+
+model PetOwner {
+  id                    String   @id @default(cuid())
+  userId                String   @unique // Link to User table
+  clinicId              String?  // Optional - pet owner may not be assigned to clinic
+  name                  String
+  phone                 String
+  email                 String?
+  address               String?
+  city                  String?
+  state                 String?
+  zipCode               String?
+  
+  // Emergency Contact
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinic   Clinic?  @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  pets     Pet[]
+  invoices Invoice[]
+
+  @@index([userId])
+  @@index([clinicId])
+  @@index([phone])
+  @@index([email])
+}
+
+model Pet {
+  id              String    @id @default(cuid())
+  ownerId         String
+  clinicId        String?   // Optional - pet may not be assigned to clinic
+  name            String
+  species         String    // dog, cat, bird, rabbit, etc.
+  breed           String?
+  dateOfBirth     DateTime?
+  gender          String?   // male, female, unknown
+  weight          Decimal?  @db.Decimal(6, 2) // in kg
+  color           String?
+  microchipNumber String?   @unique
+  photoUrl        String?
+  
+  // Medical Info
+  allergies         String?  // Comma-separated or JSON
+  specialConditions String?  // Chronic diseases, disabilities
+  
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner           PetOwner        @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  clinic          Clinic?         @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  appointments    Appointment[]
+  medicalRecords  MedicalRecord[]
+  prescriptions   Prescription[]
+  labResults      LabResult[]
+  medicalFiles    MedicalFile[]
+  vaccinations    Vaccination[]
+
+  @@index([ownerId])
+  @@index([clinicId])
+  @@index([microchipNumber])
+  @@index([active])
+}
+
+// ========================================
+// APPOINTMENTS
+// ========================================
+
+model Appointment {
+  id              String    @id @default(cuid())
+  petId           String
+  clinicId        String
+  vetId           String?
+  scheduledAt     DateTime
+  durationMinutes Int       @default(30)
+  
+  type   String // checkup, vaccination, surgery, emergency, follow-up
+  status String @default("scheduled") // scheduled, confirmed, in_progress, completed, cancelled, no_show
+  reason String?
+  notes  String?
+  
+  reminderSentAt DateTime?
+  completedAt    DateTime?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pet            Pet             @relation(fields: [petId], references: [id], onDelete: Cascade)
+  clinic         Clinic          @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  vet            User?           @relation("VetAppointments", fields: [vetId], references: [id])
+  medicalRecords MedicalRecord[]
+  invoices       Invoice[]
+
+  @@index([petId])
+  @@index([clinicId])
+  @@index([vetId])
+  @@index([scheduledAt])
+  @@index([status])
+}
+
+// ========================================
+// MEDICAL RECORDS
+// ========================================
+
+model MedicalRecord {
+  id            String   @id @default(cuid())
+  petId         String
+  appointmentId String?
+  vetId         String
+  clinicId      String
+  visitDate     DateTime @default(now())
+  
+  // Diagnosis
+  chiefComplaint String? // Main reason for visit
+  symptoms       String? // Observed symptoms
+  diagnosis      String? // Vet's diagnosis
+  treatmentPlan  String? // Recommended treatment
+  notes          String? // Additional notes
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pet           Pet            @relation(fields: [petId], references: [id], onDelete: Cascade)
+  appointment   Appointment?   @relation(fields: [appointmentId], references: [id])
+  vet           User           @relation("VetRecords", fields: [vetId], references: [id])
+  clinic        Clinic         @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  prescriptions Prescription[]
+  labResults    LabResult[]
+  medicalFiles  MedicalFile[]
+
+  @@index([petId])
+  @@index([appointmentId])
+  @@index([vetId])
+  @@index([clinicId])
+  @@index([visitDate])
+}
+
+model Prescription {
+  id               String    @id @default(cuid())
+  medicalRecordId  String
+  petId            String
+  medicationName   String
+  dosage           String
+  frequency        String    // e.g., "twice daily", "every 8 hours"
+  durationDays     Int?
+  quantity         String?
+  instructions     String?
+  refillable       Boolean   @default(false)
+  
+  prescribedBy String
+  issuedAt     DateTime  @default(now())
+  expiresAt    DateTime?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  medicalRecord MedicalRecord @relation(fields: [medicalRecordId], references: [id], onDelete: Cascade)
+  pet           Pet           @relation(fields: [petId], references: [id], onDelete: Cascade)
+  vet           User          @relation("VetPrescriptions", fields: [prescribedBy], references: [id])
+
+  @@index([medicalRecordId])
+  @@index([petId])
+  @@index([prescribedBy])
+}
+
+model LabResult {
+  id               String   @id @default(cuid())
+  medicalRecordId  String
+  petId            String
+  testName         String
+  testType         String   // blood, urine, x-ray, ultrasound, etc.
+  results          String   // JSON or text results
+  interpretation   String?  // Vet's interpretation
+  
+  testDate     DateTime
+  receivedDate DateTime?
+  uploadedBy   String
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  medicalRecord MedicalRecord @relation(fields: [medicalRecordId], references: [id], onDelete: Cascade)
+  pet           Pet           @relation(fields: [petId], references: [id], onDelete: Cascade)
+  uploader      User          @relation("LabUploader", fields: [uploadedBy], references: [id])
+
+  @@index([medicalRecordId])
+  @@index([petId])
+  @@index([testDate])
+}
+
+model MedicalFile {
+  id              String   @id @default(cuid())
+  medicalRecordId String?
+  petId           String
+  fileType        String   // x-ray, lab_report, prescription, photo
+  fileUrl         String
+  fileName        String
+  fileSize        Int      // in bytes
+  
+  uploadedBy String
+  uploadedAt DateTime @default(now())
+
+  medicalRecord MedicalRecord? @relation(fields: [medicalRecordId], references: [id], onDelete: Cascade)
+  pet           Pet            @relation(fields: [petId], references: [id], onDelete: Cascade)
+  uploader      User           @relation("FileUploader", fields: [uploadedBy], references: [id])
+
+  @@index([medicalRecordId])
+  @@index([petId])
+  @@index([fileType])
+}
+
+// ========================================
+// VACCINATIONS
+// ========================================
+
+model Vaccination {
+  id              String    @id @default(cuid())
+  petId           String
+  clinicId        String
+  vaccineName     String
+  vaccineType     String    // rabies, distemper, parvovirus, etc.
+  dateAdministered DateTime @default(now())
+  nextDueDate     DateTime?
+  
+  batchNumber     String?
+  manufacturer    String?
+  administeredBy  String
+  notes           String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pet            Pet    @relation(fields: [petId], references: [id], onDelete: Cascade)
+  clinic         Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  administrator  User   @relation("VaccinationAdministrator", fields: [administeredBy], references: [id])
+
+  @@index([petId])
+  @@index([clinicId])
+  @@index([nextDueDate])
+}
+
+// ========================================
+// BILLING
+// ========================================
+
+model Invoice {
+  id            String   @id @default(cuid())
+  appointmentId String?
+  petOwnerId    String
+  clinicId      String
+  invoiceNumber String   @unique
+  invoiceDate   DateTime @default(now())
+  dueDate       DateTime?
+  
+  totalAmount Decimal @db.Decimal(10, 2)
+  paidAmount  Decimal @default(0) @db.Decimal(10, 2)
+  status      String  @default("pending") // pending, paid, partial, overdue, cancelled
+  
+  items         String? // JSON array of line items
+  paymentMethod String? // cash, card, bank_transfer, online
+  paymentDate   DateTime?
+  notes         String?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  appointment Appointment? @relation(fields: [appointmentId], references: [id])
+  petOwner    PetOwner     @relation(fields: [petOwnerId], references: [id], onDelete: Cascade)
+  clinic      Clinic       @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  payments    Payment[]
+
+  @@index([appointmentId])
+  @@index([petOwnerId])
+  @@index([clinicId])
+  @@index([invoiceNumber])
+  @@index([status])
+  @@index([invoiceDate])
+}
+
+model Payment {
+  id            String   @id @default(cuid())
+  invoiceId     String
+  clinicId      String
+  amount        Decimal  @db.Decimal(10, 2)
+  paymentMethod String   // cash, card, bank_transfer, stripe, paypal
+  paymentDate   DateTime @default(now())
+  transactionId String?  @unique
+  notes         String?
+  
+  createdAt DateTime @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  clinic  Clinic  @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@index([clinicId])
+  @@index([transactionId])
+  @@index([paymentDate])
+}
+
+// ========================================
+// NOTIFICATIONS
+// ========================================
+
+model Notification {
+  id       String  @id @default(cuid())
+  userId   String
+  clinicId String?
+  type     String  // appointment_reminder, vaccination_due, payment_due, new_message
+  title    String
+  message  String
+  data     String? // JSON payload
+  
+  channels String  @default("email") // email, sms, push (comma-separated)
+  status   String  @default("pending") // pending, sent, failed
+  readAt   DateTime?
+  sentAt   DateTime?
+  
+  createdAt DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinic Clinic? @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([clinicId])
+  @@index([type])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model NotificationPreference {
+  id        String  @id @default(cuid())
+  userId    String  @unique
+  
+  emailEnabled  Boolean @default(true)
+  smsEnabled    Boolean @default(false)
+  pushEnabled   Boolean @default(true)
+  
+  appointmentReminders  Boolean @default(true)
+  vaccinationReminders  Boolean @default(true)
+  paymentReminders      Boolean @default(true)
+  
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ========================================
+// SETTINGS & LOGS
+// ========================================
+
+model ClinicSetting {
+  id       String @id @default(cuid())
+  clinicId String
+  key      String
+  value    String // JSON value
+  
+  updatedAt DateTime @updatedAt
+
+  clinic Clinic @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+
+  @@unique([clinicId, key])
+  @@index([clinicId])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  userId    String
+  action    String   // login, logout, create_pet, update_appointment, etc.
+  entity    String?  // pet, appointment, invoice, etc.
+  entityId  String?
+  metadata  String?  // JSON data
+  ipAddress String?
+  userAgent String?
+  
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
